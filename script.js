@@ -2,6 +2,7 @@
 /* =====================================================
    AETHRIX - FIREBASE REALTIME VERSION
    Authentication + Contacts + Realtime Chat
+   Fixed Login + Registration + Profile Loading
 ===================================================== */
 
 const FIREBASE_CONFIG = {
@@ -15,21 +16,31 @@ const FIREBASE_CONFIG = {
     measurementId: "G-T2HYSNLS1J"
 };
 
-const $ = (selector) => document.querySelector(selector);
+const $ = selector => document.querySelector(selector);
 
 let app;
 let auth;
 let db;
 let firebaseModules = {};
+
 let currentUser = null;
 let currentProfile = null;
 let selectedUser = null;
 let selectedChatId = null;
+
 let messageListener = null;
 let contactsListener = null;
+
 let currentMessages = [];
 let currentPage = "chats";
+
 let isRegistering = false;
+let registrationInProgress = false;
+let appStartedUid = null;
+
+let navigationReady = false;
+let messageFormReady = false;
+let searchReady = false;
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
 
@@ -59,34 +70,95 @@ async function initializeFirebase() {
 
     console.log("Aethrix Firebase connected.");
 
-    authModule.onAuthStateChanged(auth, async (user) => {
+    authModule.onAuthStateChanged(auth, async user => {
         currentUser = user;
 
         if (!user) {
             currentProfile = null;
+            appStartedUid = null;
             showAuth();
             return;
         }
 
-        try {
-            const profileSnapshot = await databaseModule.get(
-                databaseModule.ref(db, `users/${user.uid}`)
-            );
-
-            if (!profileSnapshot.exists()) {
-                await authModule.signOut(auth);
-                showAuth();
-                return;
-            }
-
-            currentProfile = profileSnapshot.val();
-            startApp();
-        } catch (error) {
-            console.error(error);
-            showAuth();
-            showError("authError", "Gagal mengambil profil akun.");
+        // Saat daftar, registerAccount yang akan menyimpan profil.
+        // Ini mencegah callback Firebase berjalan terlalu cepat.
+        if (registrationInProgress) {
+            return;
         }
+
+        await loadUserProfile(user);
     });
+}
+
+/* =====================================================
+   PROFILE LOADING
+===================================================== */
+
+async function loadUserProfile(user) {
+    if (!user) return;
+
+    try {
+        const profileRef = databaseRef(`users/${user.uid}`);
+        const profileSnapshot = await firebaseModules.get(profileRef);
+
+        let profile = profileSnapshot.exists()
+            ? profileSnapshot.val()
+            : null;
+
+        // Jika profil belum ada, buat profil dasar otomatis.
+        if (!profile) {
+            const usernameFromEmail = (user.email || "")
+                .split("@")[0]
+                .replace(/[^a-zA-Z0-9_]/g, "")
+                .slice(0, 20);
+
+            profile = {
+                uid: user.uid,
+                username: usernameFromEmail || "User",
+                bio: "",
+                createdAt: Date.now()
+            };
+
+            try {
+                await firebaseModules.set(profileRef, profile);
+                console.log("Profil baru berhasil dibuat.");
+            } catch (error) {
+                console.warn("Gagal menyimpan profil utama:", error);
+            }
+        }
+
+        currentProfile = {
+            ...profile,
+            uid: user.uid
+        };
+
+        // Simpan atau perbarui profil publik.
+        try {
+            await firebaseModules.set(
+                databaseRef(`publicProfiles/${user.uid}`),
+                {
+                    uid: user.uid,
+                    username: currentProfile.username || "User",
+                    bio: currentProfile.bio || "",
+                    online: true
+                }
+            );
+        } catch (error) {
+            console.warn("Gagal memperbarui profil publik:", error);
+        }
+
+        startApp();
+
+    } catch (error) {
+        console.error("Gagal memuat profil:", error);
+
+        showAuth();
+
+        showError(
+            "authError",
+            "Gagal mengambil profil akun. Periksa Firebase Database Rules."
+        );
+    }
 }
 
 /* =====================================================
@@ -150,7 +222,7 @@ async function getDatabaseValue(path) {
 }
 
 /* =====================================================
-   AUTHENTICATION
+   AUTHENTICATION DISPLAY
 ===================================================== */
 
 function showAuth() {
@@ -172,6 +244,7 @@ function showAuth() {
 
     selectedUser = null;
     selectedChatId = null;
+    currentMessages = [];
 }
 
 function setAuthMode(register) {
@@ -184,15 +257,25 @@ function setAuthMode(register) {
     const switchDescription = $("#switchDescription");
     const switchAuth = $("#switchAuth");
 
-    if (title) title.textContent = register ? "Buat Akun Aethrix" : "Selamat Datang";
+    if (title) {
+        title.textContent = register
+            ? "Buat Akun Aethrix"
+            : "Selamat Datang";
+    }
+
     if (description) {
         description.textContent = register
             ? "Daftar untuk mulai menggunakan Aethrix."
             : "Masuk ke akun Aethrix kamu.";
     }
 
-    if (button) button.textContent = register ? "Daftar" : "Masuk";
-    if (label) label.textContent = register ? "Daftar akun" : "Login";
+    if (button) {
+        button.textContent = register ? "Daftar" : "Masuk";
+    }
+
+    if (label) {
+        label.textContent = register ? "Daftar akun" : "Login";
+    }
 
     if (switchDescription) {
         switchDescription.textContent = register
@@ -207,8 +290,14 @@ function setAuthMode(register) {
     hideError("authError");
 }
 
+/* =====================================================
+   REGISTER ACCOUNT
+===================================================== */
+
 async function registerAccount(event) {
     if (event) event.preventDefault();
+
+    if (registrationInProgress) return;
 
     const username = $("#usernameInput")?.value.trim();
     const password = $("#passwordInput")?.value;
@@ -233,17 +322,22 @@ async function registerAccount(event) {
         return;
     }
 
+    registrationInProgress = true;
+
     const button = $("#authButton");
+
     if (button) {
         button.disabled = true;
         button.textContent = "Mendaftarkan...";
     }
 
     let createdUser = null;
+    let usernameReserved = false;
 
     try {
         const email = usernameEmail(username);
 
+        // Buat akun Firebase Authentication.
         const credential =
             await firebaseModules.createUserWithEmailAndPassword(
                 auth,
@@ -252,7 +346,9 @@ async function registerAccount(event) {
             );
 
         createdUser = credential.user;
+        currentUser = createdUser;
 
+        // Reservasi username.
         const usernameRef = databaseRef(
             `usernameIndex/${username.toLowerCase()}`
         );
@@ -261,7 +357,9 @@ async function registerAccount(event) {
             usernameRef,
             currentData => {
                 if (currentData === null) {
-                    return { uid: createdUser.uid };
+                    return {
+                        uid: createdUser.uid
+                    };
                 }
 
                 return;
@@ -269,10 +367,12 @@ async function registerAccount(event) {
         );
 
         if (!reservation.committed) {
-            await firebaseModules.deleteUser(createdUser);
             throw new Error("USERNAME_TAKEN");
         }
 
+        usernameReserved = true;
+
+        // Buat profil utama.
         const profile = {
             uid: createdUser.uid,
             username: username,
@@ -285,6 +385,7 @@ async function registerAccount(event) {
             profile
         );
 
+        // Buat profil publik.
         await firebaseModules.set(
             databaseRef(`publicProfiles/${createdUser.uid}`),
             {
@@ -297,8 +398,13 @@ async function registerAccount(event) {
 
         currentProfile = profile;
 
+        console.log("Akun Aethrix berhasil dibuat.");
+
+        // Tampilkan aplikasi setelah profil berhasil disimpan.
+        startApp();
+
     } catch (error) {
-        console.error(error);
+        console.error("Registration error:", error);
 
         let message = "Pendaftaran gagal. Coba lagi.";
 
@@ -310,24 +416,58 @@ async function registerAccount(event) {
             message = "Password terlalu lemah.";
         } else if (error.code === "auth/network-request-failed") {
             message = "Koneksi internet bermasalah.";
-        } else if (error.code === "PERMISSION_DENIED") {
+        } else if (
+            error.code === "PERMISSION_DENIED" ||
+            error.message?.includes("PERMISSION_DENIED")
+        ) {
             message = "Izin Firebase ditolak. Periksa Database Rules.";
+        }
+
+        // Hapus username yang sudah direservasi jika pendaftaran gagal.
+        if (usernameReserved && createdUser) {
+            try {
+                await firebaseModules.remove(
+                    databaseRef(`usernameIndex/${username.toLowerCase()}`)
+                );
+            } catch (cleanupError) {
+                console.warn("Gagal membersihkan username:", cleanupError);
+            }
+        }
+
+        // Keluar dari akun yang gagal dibuat.
+        if (createdUser && auth.currentUser?.uid === createdUser.uid) {
+            try {
+                await firebaseModules.signOut(auth);
+            } catch (signOutError) {
+                console.warn(signOutError);
+            }
         }
 
         showError("authError", message);
 
-        if (createdUser && auth.currentUser?.uid === createdUser.uid) {
-            try {
-                await firebaseModules.signOut(auth);
-            } catch (_) {}
-        }
     } finally {
+        registrationInProgress = false;
+
         if (button) {
             button.disabled = false;
             button.textContent = isRegistering ? "Daftar" : "Masuk";
         }
+
+        // Jika Firebase memicu callback setelah proses daftar selesai,
+        // pastikan akun tetap diarahkan ke aplikasi.
+        if (
+            auth?.currentUser &&
+            currentProfile &&
+            auth.currentUser.uid === currentProfile.uid
+        ) {
+            startApp();
+        }
     }
 }
+
+/* =====================================================
+   LOGIN ACCOUNT
+===================================================== */
 
 async function loginAccount(event) {
     if (event) event.preventDefault();
@@ -339,6 +479,11 @@ async function loginAccount(event) {
 
     if (!username || !password) {
         showError("authError", "Masukkan username dan password.");
+        return;
+    }
+
+    if (!USERNAME_REGEX.test(username)) {
+        showError("authError", "Format username tidak valid.");
         return;
     }
 
@@ -358,8 +503,10 @@ async function loginAccount(event) {
             password
         );
 
+        // onAuthStateChanged akan memuat profil dan membuka aplikasi.
+
     } catch (error) {
-        console.error(error);
+        console.error("Login error:", error);
 
         let message = "Username atau password salah.";
 
@@ -367,6 +514,10 @@ async function loginAccount(event) {
             message = "Koneksi internet bermasalah.";
         } else if (error.code === "auth/too-many-requests") {
             message = "Terlalu banyak percobaan. Coba lagi nanti.";
+        } else if (error.code === "auth/user-not-found") {
+            message = "Akun tidak ditemukan.";
+        } else if (error.code === "auth/invalid-credential") {
+            message = "Username atau password salah.";
         }
 
         showError("authError", message);
@@ -379,16 +530,29 @@ async function loginAccount(event) {
     }
 }
 
+/* =====================================================
+   LOGOUT
+===================================================== */
+
 async function logout() {
     try {
         if (currentUser) {
-            await firebaseModules.update(
-                databaseRef(`publicProfiles/${currentUser.uid}`),
-                { online: false }
-            );
+            try {
+                await firebaseModules.update(
+                    databaseRef(`publicProfiles/${currentUser.uid}`),
+                    { online: false }
+                );
+            } catch (error) {
+                console.warn("Gagal mengubah status online:", error);
+            }
         }
 
         await firebaseModules.signOut(auth);
+
+        currentProfile = null;
+        currentUser = null;
+        appStartedUid = null;
+
     } catch (error) {
         console.error(error);
         alert("Gagal keluar dari akun.");
@@ -400,13 +564,28 @@ async function logout() {
 ===================================================== */
 
 function startApp() {
+    if (!currentUser || !currentProfile) return;
+
+    // Jangan memasang semua listener berulang kali untuk akun yang sama.
+    if (appStartedUid === currentUser.uid) {
+        const authPage = $("#authPage");
+        const mainApp = $("#mainApp");
+
+        if (authPage) authPage.style.display = "none";
+        if (mainApp) mainApp.style.display = "";
+
+        return;
+    }
+
+    appStartedUid = currentUser.uid;
+
     const authPage = $("#authPage");
     const mainApp = $("#mainApp");
 
     if (authPage) authPage.style.display = "none";
     if (mainApp) mainApp.style.display = "";
 
-    const username = currentProfile?.username || "User";
+    const username = currentProfile.username || "User";
 
     if ($("#sidebarUsername")) {
         $("#sidebarUsername").textContent = username;
@@ -422,7 +601,6 @@ function startApp() {
     setupNewChat();
     setupInformationPanel();
 
-    renderChatList();
     renderPage("chats");
 
     updateOnlineStatus(true);
@@ -446,6 +624,10 @@ async function updateOnlineStatus(online) {
 ===================================================== */
 
 function setupNavigation() {
+    if (navigationReady) return;
+
+    navigationReady = true;
+
     document.querySelectorAll(".menu-item[data-page]").forEach(button => {
         button.addEventListener("click", () => {
             const page = button.dataset.page;
@@ -499,6 +681,7 @@ function renderPage(page) {
     if (page === "chats") {
         if (chatPanel) chatPanel.style.display = "";
         if (chatWindow) chatWindow.style.display = "";
+
         renderChatList();
     } else {
         if (chatPanel) chatPanel.style.display = "none";
@@ -507,26 +690,42 @@ function renderPage(page) {
 }
 
 /* =====================================================
-   CONTACTS
+   CONTACTS - NEW CHAT
 ===================================================== */
 
 function setupNewChat() {
-    $("#createChatButton")?.addEventListener("click", openNewChatModal);
-    $("#closeModal")?.addEventListener("click", closeNewChatModal);
+    $("#createChatButton")?.addEventListener(
+        "click",
+        openNewChatModal
+    );
 
-    $("#newChatForm")?.addEventListener("submit", addContact);
+    $("#closeModal")?.addEventListener(
+        "click",
+        closeNewChatModal
+    );
+
+    $("#newChatForm")?.addEventListener(
+        "submit",
+        addContact
+    );
 }
 
 function openNewChatModal() {
     const modal = $("#newChatModal");
-    if (modal) modal.style.display = "flex";
+
+    if (modal) {
+        modal.style.display = "flex";
+    }
 
     hideError("contactError");
 }
 
 function closeNewChatModal() {
     const modal = $("#newChatModal");
-    if (modal) modal.style.display = "none";
+
+    if (modal) {
+        modal.style.display = "none";
+    }
 }
 
 async function addContact(event) {
@@ -541,6 +740,11 @@ async function addContact(event) {
         return;
     }
 
+    if (!USERNAME_REGEX.test(username)) {
+        showError("contactError", "Format username tidak valid.");
+        return;
+    }
+
     try {
         const usernameData = await getDatabaseValue(
             `usernameIndex/${username.toLowerCase()}`
@@ -552,7 +756,10 @@ async function addContact(event) {
         }
 
         if (usernameData.uid === currentUser.uid) {
-            showError("contactError", "Kamu tidak bisa menambahkan diri sendiri.");
+            showError(
+                "contactError",
+                "Kamu tidak bisa menambahkan diri sendiri."
+            );
             return;
         }
 
@@ -561,7 +768,10 @@ async function addContact(event) {
         );
 
         if (!profile) {
-            showError("contactError", "Profil pengguna tidak ditemukan.");
+            showError(
+                "contactError",
+                "Profil pengguna tidak ditemukan."
+            );
             return;
         }
 
@@ -577,45 +787,67 @@ async function addContact(event) {
         );
 
         closeNewChatModal();
-        $("#contactUsername").value = "";
+
+        if ($("#contactUsername")) {
+            $("#contactUsername").value = "";
+        }
 
         openChat(profile);
 
     } catch (error) {
         console.error(error);
-        showError("contactError", "Gagal menambahkan kontak. Periksa Rules Firebase.");
+
+        showError(
+            "contactError",
+            "Gagal menambahkan kontak. Periksa Rules Firebase."
+        );
     }
 }
+
+/* =====================================================
+   CONTACT LIST
+===================================================== */
 
 function setupChatList() {
     if (!currentUser) return;
 
-    if (contactsListener) contactsListener();
+    if (contactsListener) {
+        contactsListener();
+        contactsListener = null;
+    }
 
     contactsListener = firebaseModules.onValue(
         databaseRef(`users/${currentUser.uid}/contacts`),
+
         snapshot => {
             renderChatList(snapshot.val() || {});
         },
-        error => console.error("Contacts listener:", error)
+
+        error => {
+            console.error("Contacts listener:", error);
+        }
     );
 
-    $("#searchInput")?.addEventListener("input", event => {
-        const query = event.target.value.toLowerCase();
+    if (!searchReady) {
+        searchReady = true;
 
-        document.querySelectorAll(".chat-list-item").forEach(item => {
-            item.style.display = item.textContent.toLowerCase().includes(query)
-                ? ""
-                : "none";
+        $("#searchInput")?.addEventListener("input", event => {
+            const query = event.target.value.toLowerCase();
+
+            document.querySelectorAll(".chat-list-item").forEach(item => {
+                item.style.display =
+                    item.textContent.toLowerCase().includes(query)
+                        ? ""
+                        : "none";
+            });
         });
-    });
+    }
 }
 
 function renderChatList(contacts = null) {
     const list = $("#chatList");
-    if (!list) return;
 
-    if (contacts === null) return;
+    if (!list || contacts === null) return;
 
     const entries = Object.values(contacts);
 
@@ -630,12 +862,15 @@ function renderChatList(contacts = null) {
     }
 
     list.innerHTML = entries.map(contact => `
-        <button class="chat-list-item"
+        <button
+            class="chat-list-item"
             data-uid="${escapeHTML(contact.uid)}"
-            type="button">
+            type="button"
+        >
             <div class="avatar">
                 ${escapeHTML(getInitial(contact.username))}
             </div>
+
             <div class="chat-list-details">
                 <strong>${escapeHTML(contact.username)}</strong>
                 <p>Mulai percakapan</p>
@@ -652,9 +887,11 @@ function renderChatList(contacts = null) {
                     `publicProfiles/${uid}`
                 );
 
-                if (profile) openChat(profile);
+                if (profile) {
+                    openChat(profile);
+                }
             } catch (error) {
-                console.error(error);
+                console.error("Gagal membuka kontak:", error);
             }
         });
     });
@@ -665,6 +902,8 @@ function renderChatList(contacts = null) {
 ===================================================== */
 
 async function openChat(profile) {
+    if (!currentUser || !profile?.uid) return;
+
     selectedUser = profile;
     selectedChatId = getChatKey(currentUser.uid, profile.uid);
 
@@ -672,22 +911,30 @@ async function openChat(profile) {
     const emptyChat = $("#emptyChat");
     const activeChat = $("#activeChat");
 
-    if (emptyChat) emptyChat.style.display = "none";
-    if (activeChat) activeChat.style.display = "";
-    if (chatWindow) chatWindow.style.display = "";
+    if (emptyChat) {
+        emptyChat.style.display = "none";
+    }
+
+    if (activeChat) {
+        activeChat.style.display = "";
+    }
+
+    if (chatWindow) {
+        chatWindow.style.display = "";
+    }
 
     if ($("#conversationName")) {
         $("#conversationName").textContent = profile.username;
     }
 
     if ($("#conversationAvatar")) {
-        $("#conversationAvatar").textContent = getInitial(profile.username);
+        $("#conversationAvatar").textContent =
+            getInitial(profile.username);
     }
 
     if ($("#conversationStatus")) {
-        $("#conversationStatus").textContent = profile.online
-            ? "Online"
-            : "Offline";
+        $("#conversationStatus").textContent =
+            profile.online ? "Online" : "Offline";
     }
 
     if ($("#informationName")) {
@@ -695,21 +942,28 @@ async function openChat(profile) {
     }
 
     if ($("#informationUsername")) {
-        $("#informationUsername").textContent = "@" + profile.username;
+        $("#informationUsername").textContent =
+            "@" + profile.username;
     }
 
     if ($("#informationBio")) {
-        $("#informationBio").textContent = profile.bio || "Belum ada bio.";
+        $("#informationBio").textContent =
+            profile.bio || "Belum ada bio.";
     }
 
     if ($("#informationAvatar")) {
-        $("#informationAvatar").textContent = getInitial(profile.username);
+        $("#informationAvatar").textContent =
+            getInitial(profile.username);
     }
 
-    const chatRef = databaseRef(`chats/${selectedChatId}`);
+    const activeChatId = selectedChatId;
+    const chatRef = databaseRef(`chats/${activeChatId}`);
 
     try {
         const chatSnapshot = await firebaseModules.get(chatRef);
+
+        // Pastikan pengguna belum berpindah chat saat proses berjalan.
+        if (selectedChatId !== activeChatId) return;
 
         if (!chatSnapshot.exists()) {
             await firebaseModules.set(chatRef, {
@@ -721,39 +975,64 @@ async function openChat(profile) {
             });
         }
 
-        if (messageListener) messageListener();
+        if (messageListener) {
+            messageListener();
+            messageListener = null;
+        }
 
         messageListener = firebaseModules.onValue(
-            databaseRef(`chats/${selectedChatId}/messages`),
+            databaseRef(`chats/${activeChatId}/messages`),
+
             snapshot => {
+                if (selectedChatId !== activeChatId) return;
+
                 const messages = snapshot.val() || {};
 
                 currentMessages = Object.entries(messages).map(
-                    ([id, message]) => ({ id, ...message })
+                    ([id, message]) => ({
+                        id,
+                        ...message
+                    })
                 );
 
-                currentMessages.sort((a, b) => a.time - b.time);
+                currentMessages.sort(
+                    (a, b) => a.time - b.time
+                );
 
                 renderMessages();
                 markMessagesAsRead();
             },
-            error => console.error("Messages listener:", error)
+
+            error => {
+                console.error("Messages listener:", error);
+            }
         );
 
     } catch (error) {
-        console.error(error);
-        alert("Tidak bisa membuka chat. Periksa Database Rules.");
+        console.error("Open chat error:", error);
+
+        alert(
+            "Tidak bisa membuka chat. Periksa Database Rules."
+        );
     }
 }
 
+/* =====================================================
+   RENDER MESSAGES
+===================================================== */
+
 function renderMessages() {
     const container = $("#messageContainer");
+
     if (!container) return;
 
     if (!currentMessages.length) {
         container.innerHTML = `
             <div class="empty-state">
-                <p>Mulai percakapan dengan ${escapeHTML(selectedUser.username)}.</p>
+                <p>
+                    Mulai percakapan dengan
+                    ${escapeHTML(selectedUser?.username || "pengguna")}.
+                </p>
             </div>
         `;
         return;
@@ -766,9 +1045,13 @@ function renderMessages() {
             <div class="message ${mine ? "sent" : "received"}">
                 <div class="message-bubble">
                     <p>${escapeHTML(message.text)}</p>
+
                     <small>
                         ${formatTime(message.time)}
-                        ${mine ? (message.read ? " ✓✓" : " ✓") : ""}
+                        ${mine
+                            ? (message.read ? " ✓✓" : " ✓")
+                            : ""
+                        }
                     </small>
                 </div>
             </div>
@@ -777,6 +1060,10 @@ function renderMessages() {
 
     container.scrollTop = container.scrollHeight;
 }
+
+/* =====================================================
+   SEND MESSAGE
+===================================================== */
 
 async function sendMessage(event) {
     event.preventDefault();
@@ -791,30 +1078,45 @@ async function sendMessage(event) {
         return;
     }
 
+    const chatId = selectedChatId;
+    const recipient = selectedUser;
+
     input.value = "";
 
     try {
         const messageRef = firebaseModules.push(
-            databaseRef(`chats/${selectedChatId}/messages`)
+            databaseRef(`chats/${chatId}/messages`)
         );
 
         await firebaseModules.set(messageRef, {
             from: currentUser.uid,
-            to: selectedUser.uid,
+            to: recipient.uid,
             text,
             time: Date.now(),
             read: false
         });
 
     } catch (error) {
-        console.error(error);
-        alert("Pesan gagal dikirim. Periksa koneksi dan Database Rules.");
-        input.value = text;
+        console.error("Send message error:", error);
+
+        alert(
+            "Pesan gagal dikirim. Periksa koneksi dan Database Rules."
+        );
+
+        if (selectedChatId === chatId && input) {
+            input.value = text;
+        }
     }
 }
 
+/* =====================================================
+   READ RECEIPTS
+===================================================== */
+
 async function markMessagesAsRead() {
-    if (!selectedChatId) return;
+    if (!selectedChatId || !currentUser) return;
+
+    const chatId = selectedChatId;
 
     for (const message of currentMessages) {
         if (
@@ -824,9 +1126,11 @@ async function markMessagesAsRead() {
             try {
                 await firebaseModules.update(
                     databaseRef(
-                        `chats/${selectedChatId}/messages/${message.id}`
+                        `chats/${chatId}/messages/${message.id}`
                     ),
-                    { read: true }
+                    {
+                        read: true
+                    }
                 );
             } catch (error) {
                 console.warn("Read receipt:", error);
@@ -835,12 +1139,24 @@ async function markMessagesAsRead() {
     }
 }
 
+/* =====================================================
+   MESSAGE FORM + BACK BUTTON
+===================================================== */
+
 function setupMessageForm() {
-    $("#messageForm")?.addEventListener("submit", sendMessage);
+    if (messageFormReady) return;
+
+    messageFormReady = true;
+
+    $("#messageForm")?.addEventListener(
+        "submit",
+        sendMessage
+    );
 
     $("#backButton")?.addEventListener("click", () => {
         selectedUser = null;
         selectedChatId = null;
+        currentMessages = [];
 
         if (messageListener) {
             messageListener();
@@ -850,8 +1166,13 @@ function setupMessageForm() {
         const activeChat = $("#activeChat");
         const emptyChat = $("#emptyChat");
 
-        if (activeChat) activeChat.style.display = "none";
-        if (emptyChat) emptyChat.style.display = "";
+        if (activeChat) {
+            activeChat.style.display = "none";
+        }
+
+        if (emptyChat) {
+            emptyChat.style.display = "";
+        }
 
         renderChatList();
     });
@@ -864,17 +1185,23 @@ function setupMessageForm() {
 function setupInformationPanel() {
     $("#conversationInfoButton")?.addEventListener("click", () => {
         const panel = $("#informationPanel");
-        if (panel) panel.classList.add("active");
+
+        if (panel) {
+            panel.classList.add("active");
+        }
     });
 
     $("#closeInformation")?.addEventListener("click", () => {
         const panel = $("#informationPanel");
-        if (panel) panel.classList.remove("active");
+
+        if (panel) {
+            panel.classList.remove("active");
+        }
     });
 }
 
 /* =====================================================
-   START
+   AUTHENTICATION EVENTS
 ===================================================== */
 
 function setupAuthentication() {
@@ -893,13 +1220,21 @@ function setupAuthentication() {
     setAuthMode(false);
 }
 
+/* =====================================================
+   START APPLICATION
+===================================================== */
+
 document.addEventListener("DOMContentLoaded", async () => {
     setupAuthentication();
 
     try {
         await initializeFirebase();
     } catch (error) {
-        console.error("Firebase initialization failed:", error);
+        console.error(
+            "Firebase initialization failed:",
+            error
+        );
+
         showError(
             "authError",
             "Gagal menghubungkan Firebase. Periksa konfigurasi dan koneksi internet."
