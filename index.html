@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="id">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#087b58">
+    <title>VanzGram</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+    <video class="background-video" autoplay muted loop playsinline preload="auto" aria-hidden="true">
+        <source src="background.mp4" type="video/mp4">
+    </video>
+    <div class="video-overlay" aria-hidden="true"></div>
+
+    <div class="app">
+
+        <header>
+            <div class="logo">Vanz<span>Gram</span></div>
+            <div id="accountName"></div>
+        </header>
+
+        <!-- LOGIN -->
+        <section id="loginPage" class="auth">
+            <h2>Selamat Datang!</h2>
+            <p>Login ke akun VanzGram kamu</p>
+
+            <input
+                type="text"
+                id="loginUser"
+                placeholder="Username atau Email"
+                required
+            >
+
+            <input
+                id="loginPass"
+                type="password"
+                placeholder="Password"
+            >
+
+            <button class="primary" onclick="login()">LOGIN</button>
+
+            <div class="switch">
+                Belum punya akun?
+                <button onclick="showRegister()">Daftar</button>
+            </div>
+        </section>
+
+        <!-- REGISTER -->
+        <section id="registerPage" class="auth hidden">
+            <h2>Buat Akun VanzGram</h2>
+            <p>Daftar dan mulai mengobrol!</p>
+
+            <input type="text" id="regUser" placeholder="Username">
+            <input type="email" id="regEmail" placeholder="Email">
+            <input type="number" id="regAge" placeholder="age">
+            <input type="password" id="regPass" placeholder="Password">
+            <input type="password" id="regConfirm" placeholder="confirm Password">
+
+            <button class="primary" onclick="register()">DAFTAR</button>
+
+            <div class="switch">
+                Sudah punya akun?
+                <button onclick="showLogin()">Login</button>
+            </div>
+        </section>
+
+        <!-- MENU UTAMA -->
+        <div id="content" class="hidden">
+
+            <main id="mainContent"></main>
+
+            <nav class="nav">
+
+                <button onclick="navigate('chat')" id="nav-chat">
+                    <span>💬</span>Chat
+                </button>
+
+                <button onclick="navigate('updates')" id="nav-updates">
+                    <span>⭕</span>Pembaruan
+                </button>
+
+                <button onclick="navigate('groups')" id="nav-groups">
+                    <span>👥</span>Grup
+                </button>
+
+                <button onclick="navigate('calls')" id="nav-calls">
+                    <span>📞</span>Panggilan
+                </button>
+
+                <button onclick="navigate('profile')" id="nav-profile">
+                    <span>👤</span>Profil
+                </button>
+
+            </nav>
+        </div>
+
+    </div>
+
+    <!-- JAVASCRIPT UTAMA -->
+    <script src="script.js"></script>
+
+   
+<!-- FIREBASE -->
+
+<!-- END FIREBASE -->
+
+</body>
+</html>
