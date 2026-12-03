@@ -2,7 +2,7 @@
 /* =====================================================
    AETHRIX - FIREBASE REALTIME VERSION
    Authentication + Contacts + Realtime Chat
-   Fixed Login + Registration + Profile Loading
+   Fixed Login + Main App Display + Navigation
 ===================================================== */
 
 const FIREBASE_CONFIG = {
@@ -41,6 +41,8 @@ let appStartedUid = null;
 let navigationReady = false;
 let messageFormReady = false;
 let searchReady = false;
+let informationPanelReady = false;
+let newChatReady = false;
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
 
@@ -68,6 +70,10 @@ async function initializeFirebase() {
     auth = authModule.getAuth(app);
     db = databaseModule.getDatabase(app);
 
+    window.firebaseAuth = auth;
+    window.firebaseDB = db;
+    window.firebaseReady = true;
+
     console.log("Aethrix Firebase connected.");
 
     authModule.onAuthStateChanged(auth, async user => {
@@ -76,12 +82,11 @@ async function initializeFirebase() {
         if (!user) {
             currentProfile = null;
             appStartedUid = null;
+
             showAuth();
             return;
         }
 
-        // Saat daftar, registerAccount yang akan menyimpan profil.
-        // Ini mencegah callback Firebase berjalan terlalu cepat.
         if (registrationInProgress) {
             return;
         }
@@ -105,7 +110,6 @@ async function loadUserProfile(user) {
             ? profileSnapshot.val()
             : null;
 
-        // Jika profil belum ada, buat profil dasar otomatis.
         if (!profile) {
             const usernameFromEmail = (user.email || "")
                 .split("@")[0]
@@ -119,12 +123,9 @@ async function loadUserProfile(user) {
                 createdAt: Date.now()
             };
 
-            try {
-                await firebaseModules.set(profileRef, profile);
-                console.log("Profil baru berhasil dibuat.");
-            } catch (error) {
-                console.warn("Gagal menyimpan profil utama:", error);
-            }
+            await firebaseModules.set(profileRef, profile);
+
+            console.log("Profil baru berhasil dibuat.");
         }
 
         currentProfile = {
@@ -132,7 +133,6 @@ async function loadUserProfile(user) {
             uid: user.uid
         };
 
-        // Simpan atau perbarui profil publik.
         try {
             await firebaseModules.set(
                 databaseRef(`publicProfiles/${user.uid}`),
@@ -229,8 +229,15 @@ function showAuth() {
     const authPage = $("#authPage");
     const mainApp = $("#mainApp");
 
-    if (authPage) authPage.style.display = "";
-    if (mainApp) mainApp.style.display = "none";
+    if (authPage) {
+        authPage.classList.remove("hidden");
+        authPage.style.display = "";
+    }
+
+    if (mainApp) {
+        mainApp.classList.add("hidden");
+        mainApp.style.display = "none";
+    }
 
     if (contactsListener) {
         contactsListener();
@@ -337,7 +344,6 @@ async function registerAccount(event) {
     try {
         const email = usernameEmail(username);
 
-        // Buat akun Firebase Authentication.
         const credential =
             await firebaseModules.createUserWithEmailAndPassword(
                 auth,
@@ -348,7 +354,6 @@ async function registerAccount(event) {
         createdUser = credential.user;
         currentUser = createdUser;
 
-        // Reservasi username.
         const usernameRef = databaseRef(
             `usernameIndex/${username.toLowerCase()}`
         );
@@ -372,7 +377,6 @@ async function registerAccount(event) {
 
         usernameReserved = true;
 
-        // Buat profil utama.
         const profile = {
             uid: createdUser.uid,
             username: username,
@@ -385,7 +389,6 @@ async function registerAccount(event) {
             profile
         );
 
-        // Buat profil publik.
         await firebaseModules.set(
             databaseRef(`publicProfiles/${createdUser.uid}`),
             {
@@ -400,7 +403,6 @@ async function registerAccount(event) {
 
         console.log("Akun Aethrix berhasil dibuat.");
 
-        // Tampilkan aplikasi setelah profil berhasil disimpan.
         startApp();
 
     } catch (error) {
@@ -423,7 +425,6 @@ async function registerAccount(event) {
             message = "Izin Firebase ditolak. Periksa Database Rules.";
         }
 
-        // Hapus username yang sudah direservasi jika pendaftaran gagal.
         if (usernameReserved && createdUser) {
             try {
                 await firebaseModules.remove(
@@ -434,7 +435,6 @@ async function registerAccount(event) {
             }
         }
 
-        // Keluar dari akun yang gagal dibuat.
         if (createdUser && auth.currentUser?.uid === createdUser.uid) {
             try {
                 await firebaseModules.signOut(auth);
@@ -453,8 +453,6 @@ async function registerAccount(event) {
             button.textContent = isRegistering ? "Daftar" : "Masuk";
         }
 
-        // Jika Firebase memicu callback setelah proses daftar selesai,
-        // pastikan akun tetap diarahkan ke aplikasi.
         if (
             auth?.currentUser &&
             currentProfile &&
@@ -503,7 +501,7 @@ async function loginAccount(event) {
             password
         );
 
-        // onAuthStateChanged akan memuat profil dan membuka aplikasi.
+        console.log("Login berhasil.");
 
     } catch (error) {
         console.error("Login error:", error);
@@ -564,26 +562,30 @@ async function logout() {
 ===================================================== */
 
 function startApp() {
-    if (!currentUser || !currentProfile) return;
-
-    // Jangan memasang semua listener berulang kali untuk akun yang sama.
-    if (appStartedUid === currentUser.uid) {
-        const authPage = $("#authPage");
-        const mainApp = $("#mainApp");
-
-        if (authPage) authPage.style.display = "none";
-        if (mainApp) mainApp.style.display = "";
-
+    if (!currentUser || !currentProfile) {
+        console.warn("Aplikasi belum siap: profil atau akun belum tersedia.");
         return;
     }
-
-    appStartedUid = currentUser.uid;
 
     const authPage = $("#authPage");
     const mainApp = $("#mainApp");
 
-    if (authPage) authPage.style.display = "none";
-    if (mainApp) mainApp.style.display = "";
+    // PENTING: Hapus class hidden, bukan hanya mengubah display.
+    if (authPage) {
+        authPage.classList.add("hidden");
+        authPage.style.display = "none";
+    }
+
+    if (mainApp) {
+        mainApp.classList.remove("hidden");
+        mainApp.style.removeProperty("display");
+    }
+
+    if (appStartedUid === currentUser.uid) {
+        return;
+    }
+
+    appStartedUid = currentUser.uid;
 
     const username = currentProfile.username || "User";
 
@@ -604,6 +606,8 @@ function startApp() {
     renderPage("chats");
 
     updateOnlineStatus(true);
+
+    console.log("Aethrix main app started.");
 }
 
 async function updateOnlineStatus(online) {
@@ -639,17 +643,24 @@ function setupNavigation() {
 }
 
 function renderPage(page) {
+    // Samakan nama halaman chat dan chats.
+    if (page === "chat") {
+        page = "chats";
+    }
+
     currentPage = page;
 
     document.querySelectorAll(".menu-item[data-page]").forEach(button => {
         button.classList.toggle(
             "active",
-            button.dataset.page === page
+            button.dataset.page === page ||
+            (page === "chats" && button.dataset.page === "chat")
         );
     });
 
     const titles = {
         chats: "Pesan",
+        chat: "Pesan",
         contacts: "Kontak",
         stories: "Pembaruan",
         groups: "Grup",
@@ -665,16 +676,6 @@ function renderPage(page) {
     }
 
     const mainContent = $("#mainContent");
-
-    if (mainContent && page !== "chats") {
-        mainContent.innerHTML = `
-            <div class="empty-state">
-                <h2>${escapeHTML(titles[page] || "Aethrix")}</h2>
-                <p>Fitur ini akan tersedia pada tahap pengembangan berikutnya.</p>
-            </div>
-        `;
-    }
-
     const chatPanel = $("#chatListPanel");
     const chatWindow = $("#chatWindow");
 
@@ -683,9 +684,19 @@ function renderPage(page) {
         if (chatWindow) chatWindow.style.display = "";
 
         renderChatList();
-    } else {
-        if (chatPanel) chatPanel.style.display = "none";
-        if (chatWindow) chatWindow.style.display = "none";
+        return;
+    }
+
+    if (chatPanel) chatPanel.style.display = "none";
+    if (chatWindow) chatWindow.style.display = "none";
+
+    if (mainContent) {
+        mainContent.innerHTML = `
+            <div class="empty-state">
+                <h2>${escapeHTML(titles[page] || "Aethrix")}</h2>
+                <p>Fitur ini akan tersedia pada tahap pengembangan berikutnya.</p>
+            </div>
+        `;
     }
 }
 
@@ -694,6 +705,10 @@ function renderPage(page) {
 ===================================================== */
 
 function setupNewChat() {
+    if (newChatReady) return;
+
+    newChatReady = true;
+
     $("#createChatButton")?.addEventListener(
         "click",
         openNewChatModal
@@ -962,7 +977,6 @@ async function openChat(profile) {
     try {
         const chatSnapshot = await firebaseModules.get(chatRef);
 
-        // Pastikan pengguna belum berpindah chat saat proses berjalan.
         if (selectedChatId !== activeChatId) return;
 
         if (!chatSnapshot.exists()) {
@@ -1012,7 +1026,7 @@ async function openChat(profile) {
         console.error("Open chat error:", error);
 
         alert(
-            "Tidak bisa membuka chat. Periksa Database Rules."
+            "Tidak bisa membuka chat. Periksa Firebase Database Rules."
         );
     }
 }
@@ -1183,6 +1197,10 @@ function setupMessageForm() {
 ===================================================== */
 
 function setupInformationPanel() {
+    if (informationPanelReady) return;
+
+    informationPanelReady = true;
+
     $("#conversationInfoButton")?.addEventListener("click", () => {
         const panel = $("#informationPanel");
 
@@ -1229,6 +1247,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     try {
         await initializeFirebase();
+
+        console.log("Aethrix siap digunakan.");
+
     } catch (error) {
         console.error(
             "Firebase initialization failed:",
